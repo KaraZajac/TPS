@@ -167,6 +167,10 @@ TPS requests location and nothing else. CI checks every APK against that allowli
 dependency adds a network permission. Waypoints, settings and the last position TPS
 trusted (for its start-up check) stay on the phone.
 
+## Community
+
+Questions and ideas are welcome in this project's thread in [The Abyss](https://discord.gg/TGh8Ww2acj), my Discord server for cybersecurity, geopolitics, elections and privacy.
+
 ## License
 
 BSD-3-Clause; see [LICENSE](LICENSE). The typeface is
