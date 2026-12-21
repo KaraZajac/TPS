@@ -29,8 +29,7 @@ jobs:
       # "tools platform-tools", but Google removed the obsolete `tools` package
       # from the SDK repository, so sdkmanager fails on it (broke 2026-09-17,
       # see OVERWATCH). AGP downloads the platform and build-tools it needs;
-      # this step only provides sdkmanager and accepts licenses. Pinned to v3:
-      # v4 insists on its own cmdline-tools and then fails license auto-accept.
+      # this step only provides sdkmanager and accepts licenses.
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:

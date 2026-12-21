@@ -3,8 +3,10 @@ package org.soulstone.tps.raw
 /** What Android says about a raw-data stream: from the callbacks' status, or from data arriving. */
 enum class RawStatus { UNKNOWN, NOT_SUPPORTED, READY, LOCATION_DISABLED, NOT_ALLOWED }
 
-/** The recorder: the file being written, if any, and the last one finished (to share). */
-data class RecorderState(val active: String? = null, val startedAtMs: Long = 0, val lines: Long = 0, val last: String? = null)
+/** The recorder: the file being written, if any, the last one finished (to save), and whether that one [failed] for want of space. */
+data class RecorderState(
+    val active: String? = null, val startedAtMs: Long = 0, val lines: Long = 0, val last: String? = null, val failed: Boolean = false,
+)
 
 /** Raw measurements, navigation messages and TPS's own fixes this session, for the CHIP and OWN FIXES cards. */
 data class RawState(

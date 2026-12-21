@@ -391,8 +391,8 @@ private fun PositionReadout(state: GnssEngine.State, prefs: DisplayPrefs) {
         // Whose position this is: TPS's own (the super position) or the chip's.
         val title = when {
             fix == null || state.demo -> "position"
-            // Not following the signals: holding where it was.
-            state.fixSource == FixSource.TPS && state.raw.report?.fused?.suspect != null -> "position · TPS · holding"
+            // No signals to go by, or none TPS trusts: holding where it was.
+            state.holding -> "position · TPS · holding"
             state.fixSource == FixSource.TPS -> "position · TPS"
             else -> "position · chip"
         }
@@ -476,14 +476,8 @@ private fun copy(context: Context, what: String, text: String) {
 private fun FixSummary(state: GnssEngine.State) {
     if (!state.running) return
     val sky = state.sky
-    val headline = if (state.fixValid) {
-        val what = if (state.fixSource == FixSource.TPS) "TPS" else fixTypeText(state.fixType)
-        "$what fix  •  ${state.usedSatellites} of ${sky.inView} sats"
-    } else {
-        "searching  •  ${sky.inView} sats in view"
-    }
     Text(
-        text = headline,
+        text = fixHeadline(state),
         color = MaterialTheme.colorScheme.onBackground,
         fontSize = 16.sp,
         fontFamily = KibernetykMono
@@ -507,6 +501,16 @@ private fun FixSummary(state: GnssEngine.State) {
             fontSize = 12.sp,
             textAlign = TextAlign.Center
         )
+    }
+}
+
+/** What the position rests on: how many of the satellites in view. */
+internal fun fixHeadline(state: GnssEngine.State): String {
+    val inView = state.sky.inView
+    return when {
+        !state.fixValid -> "searching  •  $inView sats in view"
+        state.holding -> "TPS holding  •  $inView sats in view"
+        else -> (if (state.fixSource == FixSource.TPS) "TPS" else fixTypeText(state.fixType)) + " fix  •  ${state.usedSatellites} of $inView sats"
     }
 }
 

@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.SystemClock
 import java.io.BufferedWriter
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -21,14 +22,23 @@ import java.util.Locale
  * second, by the sensors' own time stamps (the phone's monotonic clock; a `# Clock:` line pairs
  * it with UTC). Used only on the GNSS thread.
  */
-class RawRecorder(private val dir: File, private val elapsedNanos: () -> Long = { SystemClock.elapsedRealtimeNanos() }) {
+class RawRecorder(
+    private val dir: File,
+    private val open: (File) -> BufferedWriter = { it.bufferedWriter() },
+    private val elapsedNanos: () -> Long = { SystemClock.elapsedRealtimeNanos() },
+) {
     private var writer: BufferedWriter? = null
     private var lastFullTracking: Boolean? = null
     private var lastIntegrity: String? = null
     private val accelSlots = SlotAverager { t, x, y, z -> line("Accel,$t,${"%.3f".format(Locale.ROOT, x)},${"%.3f".format(Locale.ROOT, y)},${"%.3f".format(Locale.ROOT, z)}") }
     private val gyroSlots = SlotAverager { t, x, y, z -> line("Gyro,$t,${"%.4f".format(Locale.ROOT, x)},${"%.4f".format(Locale.ROOT, y)},${"%.4f".format(Locale.ROOT, z)}") }
 
+    /** The recording being written, or the last one. */
     var file: File? = null
+        private set
+
+    /** The last recording ended because it couldn't be written (a full phone, most likely), or couldn't start. */
+    var failed = false
         private set
     var lines = 0L
         private set
@@ -37,14 +47,25 @@ class RawRecorder(private val dir: File, private val elapsedNanos: () -> Long = 
 
     val recording: Boolean get() = writer != null
 
+    /** After a restart of the app: the last recording is still there to save. */
+    fun findLast() {
+        if (file == null) file = dir.listFiles()?.maxByOrNull { it.lastModified() }
+    }
+
     fun start(appVersion: String) {
         stop()
+        failed = false
         dir.mkdirs()
         // Keep the last few recordings; they hold positions, so they shouldn't pile up.
         dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() }
         val name = "tps_raw_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date()) + ".txt"
         val f = File(dir, name)
-        writer = f.bufferedWriter()
+        writer = try {
+            open(f)
+        } catch (e: IOException) {
+            failed = true
+            return
+        }
         file = f
         lines = 0
         lastFullTracking = null
@@ -67,14 +88,20 @@ class RawRecorder(private val dir: File, private val elapsedNanos: () -> Long = 
     }
 
     fun stop(): File? {
-        val f = file
-        if (writer != null) {
-            accelSlots.flush()
-            gyroSlots.flush()
-        }
-        runCatching { writer?.flush(); writer?.close() }
+        accelSlots.flush()
+        gyroSlots.flush()
+        close()
+        return file
+    }
+
+    private fun close() {
+        val w = writer ?: return
         writer = null
-        return f
+        try {
+            w.close()
+        } catch (e: IOException) {
+            failed = true
+        }
     }
 
     private fun line(s: String) {
@@ -83,8 +110,12 @@ class RawRecorder(private val dir: File, private val elapsedNanos: () -> Long = 
             w.write(s)
             w.newLine()
             lines++
-        } catch (e: java.io.IOException) {
-            stop()
+        } catch (e: IOException) {
+            failed = true
+            close()
+            // Closed first: the samples waiting for their slot to fill have nowhere to go now.
+            accelSlots.flush()
+            gyroSlots.flush()
         }
     }
 

@@ -156,7 +156,8 @@ fun WaypointsScreen(
                 val parsed = WaypointText.parse(input)
                 val added = store.add(parsed.waypoints)
                 result = summary(added, parsed.errors)
-                if (parsed.errors.isEmpty()) input = ""
+                // Only what couldn't be read stays, to put right: the rest would be added again.
+                input = parsed.unread.joinToString("\n")
             }
             ActionButton("Add where I am", enabled = fix != null && fixValid, modifier = Modifier.weight(1.4f)) {
                 // The position from the moment of the tap, not after the label is typed.
@@ -281,7 +282,7 @@ private fun NameDialog(fix: Fix, geohashPrecision: Int, onSave: (String) -> Unit
 private fun summary(added: List<Waypoint>, errors: List<String>): String {
     val parts = mutableListOf<String>()
     if (added.isNotEmpty()) parts += "Added ${added.size}."
-    if (errors.isNotEmpty()) parts += "Couldn't read " + errors.joinToString("; ") + "."
+    if (errors.isNotEmpty()) parts += "Couldn't read " + errors.joinToString("; ") + ". Still in the box, to put right."
     return parts.joinToString(" ").ifEmpty { "Nothing to add." }
 }
 

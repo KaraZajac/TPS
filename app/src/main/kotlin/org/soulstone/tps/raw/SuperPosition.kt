@@ -48,7 +48,8 @@ data class FusedFix(
     val lastClockJumpM: Double = 0.0,
     /**
      * Restarts from a fresh snapshot fix; for the latest, how far the position moved from where
-     * it was heading (its last position carried on at its ground speed), after how long without data.
+     * it was heading (its last position carried on at its ground speed), after how long without
+     * data (null when the chip's clock started over and nothing says how long that took).
      */
     val restarts: Int = 0,
     val lastRestartMoveM: Double? = null,
@@ -96,10 +97,12 @@ data class FusedFix(
         get() = if (speedMps < MOVING_MPS) null else (Math.toDegrees(atan2(velocityEast, velocityNorth)) + 360) % 360
 
     /** Holding a predicted position: no measurement fitted for a while (jamming, a tunnel), or the signals are suspect. */
-    val holding: Boolean get() = sinceUpdateS > 2.5 || suspect != null
+    val holding: Boolean get() = sinceUpdateS > CURRENT_S || suspect != null
 
     companion object {
         const val MOVING_MPS = 0.5
+        /** The latest update is current for this long (rounds come once a second). */
+        const val CURRENT_S = 2.5
         /** To be shown at first: this many updates, and this accurate. */
         const val SETTLE_UPDATES = 10
         const val SETTLE_ACCURACY_M = 15.0
@@ -143,7 +146,8 @@ enum class Suspect(val label: String) {
  *
  * Pseudoranges are re-referenced to a fixed clock offset (the chip's at the start), so the
  * receiver clock simply drifts, by the same drift the Doppler sees, whether or not the chip
- * steers its clock. Plain Kotlin; one thread feeds it.
+ * steers its clock. The filter keeps its own time, which runs on when the chip's clock starts
+ * over. Plain Kotlin; one thread feeds it, for as long as the app's process lives.
  */
 class SuperPosition(private val robust: Boolean = true) {
     private val x = DoubleArray(N)
@@ -152,7 +156,15 @@ class SuperPosition(private val robust: Boolean = true) {
     private var reference = Constellation.GPS
     private var refFullBias = 0L
     private var refBias = 0.0
-    private var discontinuity = -1
+    /** The latest round's clock, and that round on the filter's own time ([advance]). */
+    private var lastClock: RawClock? = null
+    private var now = 0.0
+    /** The filter's time minus the chip's: 0 until the chip's clock starts over. */
+    private var timeShift = 0.0
+    /** The chip's clock started over since the receiver clock was last tied to it. */
+    private var clockStale = false
+    /** It was tied to it anew this round: how far off that starts out is no jump. */
+    private var clockAnew = false
     private var lastT = 0.0
     private var lastUpdateT = 0.0
     private var updates = 0
@@ -162,6 +174,8 @@ class SuperPosition(private val robust: Boolean = true) {
     private var lastRejected = 0
     private var smoothedSpeed = 0.0
     private var trusted = false
+    /** [trusted] at some point since the latest (re)start: its position has been on screen. */
+    private var settled = false
     /** TPS's position has been on screen since the filter last began from nothing. */
     private var shown = false
     /** The last update before that, while it was on screen: none since means nothing has moved it. */
@@ -218,11 +232,6 @@ class SuperPosition(private val robust: Boolean = true) {
     /** Per system: finished tracks' summed co-variation and variation in time. */
     private val codeDoppler = HashMap<Constellation, DoubleArray>()
 
-    fun reset() {
-        initialized = false
-        hadState = false
-    }
-
     /**
      * One round of measurements. [start] is a position to begin from. With [startAccuracyM]
      * (the chip's fix and its 68% radius), the filter starts there: from weak signals a
@@ -238,21 +247,26 @@ class SuperPosition(private val robust: Boolean = true) {
         this.pressureHpa = pressureHpa
         // Picked up: where it lay is no longer where it is.
         if (motion != Motion.STILL) anchor = null
+        clearRound()
         val fullBias = clock.fullBiasNanos
-        val t = clock.timeNanos * 1e-9
+        val gapKnown = advance(clock)
+        val t = now
         // A long gap without measurements: nothing vouches the phone stayed put, so the resting
-        // place goes; and the filter restarts, unless it's holding against suspect signals.
-        if (initialized && t - lastT > MAX_GAP_S) anchor = null
-        if (initialized && (t < lastT || (t - lastT > MAX_GAP_S && suspect == null))) {
+        // place goes; and the filter restarts. Holding against suspect signals it goes on longer,
+        // until where the phone may be is anyone's guess (TPS off the screen for an hour, say).
+        val gap = t - lastT
+        if (initialized && (!gapKnown || gap > MAX_GAP_S)) anchor = null
+        if (initialized && (!gapKnown || gap > (if (suspect == null) MAX_GAP_S else BACK_WITHIN_S))) {
             initialized = false
             shown = false
         }
         // Started cold from a snapshot, and the chip now has a decent fix: start again from that,
         // once, before anything was shown. Not a restart: no position of TPS's was ever on screen.
-        if (initialized && !trusted && !startedFromChip && fullBias != null && start != null &&
-            startAccuracyM != null && startAccuracyM <= LATE_START_ACCURACY_M
+        // (Once one was, only a place within reach will do: see [backOutOfReach].)
+        if (initialized && !settled && !startedFromChip && fullBias != null && start != null &&
+            startAccuracyM != null && startAccuracyM <= LATE_START_ACCURACY_M &&
+            initialize(t, clock, fullBias, observations, start, klobuchar, gpsSeconds, startAccuracyM)
         ) {
-            initialized = initialize(t, clock, fullBias, observations, start, klobuchar, gpsSeconds, startAccuracyM)
             return output()
         }
         if (!initialized) {
@@ -260,12 +274,12 @@ class SuperPosition(private val robust: Boolean = true) {
             // Only a restart after TPS's position was on screen can show as a jump: measured from
             // where it was heading, as a fast train comes out of a tunnel kilometres on.
             val previous = if (hadState && trusted) headingOn(t - lastT) else null
-            val gap = t - lastUpdateT
+            val sinceUpdate = if (gapKnown) t - lastUpdateT else null
             initialized = initialize(t, clock, fullBias, observations, start, klobuchar, gpsSeconds, startAccuracyM)
             if (initialized && previous != null) {
                 restarts++
                 lastRestartMoveM = (Ecef(x[0], x[1], x[2]) - previous).norm()
-                lastRestartGapS = gap
+                lastRestartGapS = sinceUpdate
             }
             hadState = hadState || initialized
             return output()
@@ -273,7 +287,7 @@ class SuperPosition(private val robust: Boolean = true) {
         predict(t)
         if (fullBias != null) {
             // A hardware clock reset: the clock starts over, the position and velocity don't.
-            if (clock.discontinuityCount != discontinuity) resetClock(clock, fullBias)
+            if (clockStale) resetClock(clock, fullBias)
             // The chip's correction of its own clock since the reference, put back into the pseudoranges.
             val steer = ((fullBias - refFullBias) + (clock.biasNanos - refBias)) * 1e-9 * Pseudoranges.C
             if (backOutOfReach(t, observations, klobuchar, gpsSeconds)) return output()
@@ -293,6 +307,57 @@ class SuperPosition(private val robust: Boolean = true) {
             shown = false
         }
         return output()
+    }
+
+    /**
+     * Moves the filter's time on to this round; false when nothing says by how much. While the
+     * chip's clock runs on, it says so itself, finely. When it started over (its count went up, or
+     * it went backwards: many chips count from zero each time the receiver powers up) the phone's
+     * clock does, or GPS time, and the chip's own only if it agrees with them.
+     */
+    private fun advance(clock: RawClock): Boolean {
+        val last = lastClock
+        lastClock = clock
+        val chip = clock.timeNanos * 1e-9
+        if (last == null || (clock.discontinuityCount == last.discontinuityCount && clock.timeNanos >= last.timeNanos)) {
+            now = chip + timeShift
+            return true
+        }
+        clockStale = true
+        val byChip = (clock.timeNanos - last.timeNanos) * 1e-9
+        val elapsed = secondsBetween(last, clock)
+        val chipHolds = if (elapsed == null) byChip >= 0 else abs(byChip - elapsed) < CLOCKS_AGREE_S
+        if (chipHolds) {
+            now = chip + timeShift
+            return true
+        }
+        now += elapsed ?: 0.0
+        timeShift = now - chip
+        // Hours may have gone by, and the weather with them.
+        if (elapsed == null) baroHeight.reset()
+        return elapsed != null
+    }
+
+    /** From [a] to [b] by the phone's own clock, or by GPS time, seconds; null when neither says. */
+    private fun secondsBetween(a: RawClock, b: RawClock): Double? {
+        val phoneA = a.elapsedRealtimeNanos
+        val phoneB = b.elapsedRealtimeNanos
+        if (phoneA != null && phoneB != null) return max(0.0, (phoneB - phoneA) * 1e-9)
+        val biasA = a.fullBiasNanos ?: return null
+        val biasB = b.fullBiasNanos ?: return null
+        return ((b.timeNanos - biasB - (a.timeNanos - biasA)) * 1e-9).takeIf { it >= 0 }
+    }
+
+    /** Each round's evidence is its own: a round without measurements has none, not the last one's again. */
+    private fun clearRound() {
+        acceptedBySystem = emptyMap()
+        rejectedBySystem = emptyMap()
+        rangeNis = null
+        rangeNisBySystem = emptyMap()
+        rateNis = null
+        lastDownweighted = 0
+        stillApplied = false
+        clockAnew = false
     }
 
     /**
@@ -324,7 +389,8 @@ class SuperPosition(private val robust: Boolean = true) {
         endArcs()
         refFullBias = fullBias
         refBias = clock.biasNanos
-        discontinuity = clock.discontinuityCount
+        clockStale = false
+        clockAnew = true
         x[CLOCK] = 0.0
         for (i in 0 until N) {
             p[CLOCK][i] = 0.0
@@ -336,27 +402,30 @@ class SuperPosition(private val robust: Boolean = true) {
 
     // ------------------------------------------------------------------ start
 
+    /** Starts the filter from this round; false, leaving everything as it was, when the round can't be solved. */
     private fun initialize(
         t: Double, clock: RawClock, fullBias: Long, obs: List<Observation>, start: Ecef?, klobuchar: Klobuchar?, gpsSeconds: Double,
         startAccuracyM: Double?,
     ): Boolean {
-        // A new start takes a new clock reference: the code-against-Doppler tracks start again.
-        endArcs()
         // The chip's inter-system biases first: with them every system shares one clock.
         val corrected = obs.filter { it.constellation in SYSTEMS }.map { it.copy(pseudorange = it.pseudorange - (it.isbMeters ?: 0.0)) }
         val bySystem = corrected.groupBy { it.constellation }
         val chipBiases = corrected.isNotEmpty() && corrected.all { it.isbMeters != null }
-        reference = if (Constellation.GPS in bySystem) Constellation.GPS else bySystem.keys.maxByOrNull { bySystem[it]?.size ?: 0 } ?: Constellation.GPS
+        val main = if (Constellation.GPS in bySystem) Constellation.GPS else bySystem.keys.maxByOrNull { bySystem[it]?.size ?: 0 } ?: Constellation.GPS
         // With every offset known, solve with one clock: a clock per system from a weak snapshot
         // comes out tens of metres wrong, and the filter would hold on to it.
-        val single = if (chipBiases) Solver.solve(corrected.map { it.copy(constellation = reference) }, start, klobuchar, gpsSeconds) else null
+        val single = if (chipBiases) Solver.solve(corrected.map { it.copy(constellation = main) }, start, klobuchar, gpsSeconds) else null
         val solution = single
             ?: Solver.solve(corrected, start, klobuchar, gpsSeconds)
             ?: Solver.solve(corrected.filter { (bySystem[it.constellation]?.size ?: 0) >= 2 }, start, klobuchar, gpsSeconds)
             ?: bySystem.values.maxByOrNull { it.size }?.let { Solver.solve(it, start, klobuchar, gpsSeconds) }
             ?: return false
-        if (single == null) {
-            reference = if (Constellation.GPS in solution.clocks) Constellation.GPS else solution.clocks.keys.maxBy { bySystem[it]?.size ?: 0 }
+        // A new start takes a new clock reference: the code-against-Doppler tracks start again.
+        endArcs()
+        reference = when {
+            single != null -> main
+            Constellation.GPS in solution.clocks -> Constellation.GPS
+            else -> solution.clocks.keys.maxBy { bySystem[it]?.size ?: 0 }
         }
         x.fill(0.0)
         for (row in p) row.fill(0.0)
@@ -399,7 +468,7 @@ class SuperPosition(private val robust: Boolean = true) {
         }
         refFullBias = fullBias
         refBias = clock.biasNanos
-        discontinuity = clock.discontinuityCount
+        clockStale = false
         lastT = t
         lastUpdateT = t
         updates = 0
@@ -409,13 +478,12 @@ class SuperPosition(private val robust: Boolean = true) {
         lastRejected = 0
         smoothedSpeed = 0.0
         trusted = false
+        settled = false
         // Not the resting place: a restart doesn't move the phone. Only the motion sensors clear it.
         suspect = null
         agreeRounds = 0
         wantRestart = false
         movingS = 0.0
-        acceptedBySystem = emptyMap()
-        rejectedBySystem = emptyMap()
         return true
     }
 
@@ -530,8 +598,10 @@ class SuperPosition(private val robust: Boolean = true) {
             // A jump of the whole clock moves every pseudorange (or every rate) by the same amount:
             // take it up in the clock rather than reject every satellite.
             absorbCommonJump(rows.filter { it.range }, CLOCK)?.let { jump ->
-                clockJumps++
-                lastClockJumpM = jump
+                if (!clockAnew) {
+                    clockJumps++
+                    lastClockJumpM = jump
+                }
                 // Every pseudorange jumped: the tracks start again.
                 endArcs()
             }
@@ -567,6 +637,7 @@ class SuperPosition(private val robust: Boolean = true) {
                 return
             }
             suspect = null
+            agreeRounds = 0
             badRounds = 0
         }
         badRounds = if (ranges >= 4 && rangesRejected * 2 > ranges) badRounds + 1 else 0
@@ -784,6 +855,9 @@ class SuperPosition(private val robust: Boolean = true) {
         }
         val move = distance(here, there.ecef)
         if (move <= reach()) {
+            // They fit where TPS held again, not just within reach of it: a few rounds more of
+            // that ([update]) and the hold is over, with nothing followed.
+            if (suspect != null && agreeRounds > 0) return
             release(t, move)
             // The next round starts over there.
             initialized = false
@@ -970,10 +1044,11 @@ class SuperPosition(private val robust: Boolean = true) {
         trusted = when {
             // Holding against suspect signals: for as long as the held position stays useful.
             suspect != null -> horizontal <= FusedFix.SUSPECT_HOLD_ACCURACY_M
-            !trusted -> updates >= FusedFix.SETTLE_UPDATES && horizontal <= FusedFix.SETTLE_ACCURACY_M && since <= 2.5
+            !trusted -> updates >= FusedFix.SETTLE_UPDATES && horizontal <= FusedFix.SETTLE_ACCURACY_M && since <= FusedFix.CURRENT_S
             // Lying still, the position holds through a loss for as long as it stays good.
             else -> (since <= FusedFix.HOLD_S || anchor != null) && horizontal <= FusedFix.HOLD_ACCURACY_M
         }
+        if (trusted) settled = true
         if (trusted && suspect == null) {
             shown = true
             lastShownUpdateT = lastUpdateT
@@ -1041,6 +1116,8 @@ class SuperPosition(private val robust: Boolean = true) {
         private const val MASK_DEG = 10.0
         /** Restart after this long without measurements. */
         private const val MAX_GAP_S = 30.0
+        /** The chip's clock is believed across a start-over if it's this close to the phone's (whose readings can come late). */
+        private const val CLOCKS_AGREE_S = 0.5
 
         /** Acceleration noise, (m/s²)²·s, by how fast the filter thinks it's moving. */
         private const val ACCEL_STILL = 0.25

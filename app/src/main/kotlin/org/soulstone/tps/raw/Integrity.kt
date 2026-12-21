@@ -142,22 +142,28 @@ class IntegrityMonitor {
     private val systemRounds = HashMap<Constellation, Int>()
     private var fitRounds = 0
     private var chipRounds = 0
+    // What the super position has been through, as far as it has been told.
     private var seenRestarts = 0
     private var seenReleases = 0
     private var seenClockJumps = 0
-    private var timeBase: Long? = null
+    private var timeBase: Double? = null
     private val timeFirst = ArrayList<Long>()
     /** The chip's last fix: when, where, and its speed and bearing then. */
     private class ChipSeen(val t: Double, val at: Geodetic, val speedMps: Double?, val bearingDeg: Double?)
     private var lastChip: ChipSeen? = null
 
+    /**
+     * Everything afresh, for a new session. All but the counts of what the super position has been
+     * through (restarts, holds followed, clock jumps): it lives as long as the app's process, and
+     * what has been told once isn't news the next time TPS opens.
+     */
     fun reset() {
         latched.clear(); okText.clear(); lastS = Double.NaN
         baseCn0 = Double.NaN; baseCount = Double.NaN; baseBySystem.clear(); baselineRounds = 0
         dropRounds = 0; riseRounds = 0; uniformRounds = 0; strongRounds = 0
         agcBase.clear(); agcSeen.clear(); gainRounds = 0; agcEver = false; gainHistory.clear(); blockedUntil = Double.NaN
         remembered = null; startupChecked = false
-        systemRounds.clear(); fitRounds = 0; chipRounds = 0; seenRestarts = 0; seenReleases = 0; seenClockJumps = 0
+        systemRounds.clear(); fitRounds = 0; chipRounds = 0
         timeBase = null; timeFirst.clear(); lastChip = null
     }
 
@@ -178,7 +184,7 @@ class IntegrityMonitor {
         jumps(input, now)
         motion(input, now)
         startup(input, now)
-        time(input, now)
+        time(input, now, dt)
         source(input, now)
         clock(input, now)
         fit(input, now)
@@ -397,7 +403,11 @@ class IntegrityMonitor {
             )
         }
         val agreeing = accepted.keys.sortedBy { it.ordinal }.joinToString(", ") { it.displayName }
-        okText[Check.SYSTEMS] = if (accepted.keys.size >= 2) "$agreeing agree" else "only ${agreeing.ifEmpty { "no system" }} to compare"
+        okText[Check.SYSTEMS] = when {
+            accepted.isEmpty() -> "no measurements to compare this round"
+            accepted.size == 1 -> "only $agreeing to compare"
+            else -> "$agreeing agree"
+        }
     }
 
     private fun jumps(input: IntegrityInput, now: Double) {
@@ -405,8 +415,8 @@ class IntegrityMonitor {
         if (f != null && f.restarts > seenRestarts) {
             seenRestarts = f.restarts
             val move = f.lastRestartMoveM
-            val gap = f.lastRestartGapS ?: 0.0
-            if (move != null && gap < JUMP_WINDOW_S && move > JUMP_FLOOR_M + GROUND_SPEED_MPS * gap) {
+            val gap = f.lastRestartGapS
+            if (move != null && gap != null && gap < JUMP_WINDOW_S && move > JUMP_FLOOR_M + GROUND_SPEED_MPS * gap) {
                 raise(Check.JUMPS, Severity.ALERT, Threat.SPOOFING, "TPS's position jumped ${distance(move)} in %.0f s, faster than anything on the ground: the satellites now place you elsewhere.".format(max(gap, 1.0)), now)
             }
         }
@@ -472,17 +482,21 @@ class IntegrityMonitor {
         }
     }
 
-    private fun time(input: IntegrityInput, now: Double) {
+    private fun time(input: IntegrityInput, now: Double, dt: Double) {
         val offset = input.gnssMinusElapsedMs
         if (offset != null) {
             val base = timeBase
             if (base == null) {
                 // The first few fixes set what's steady (the chip's fix time holds to ~15 ms).
                 timeFirst += offset
-                if (timeFirst.size >= TIME_BASELINE_ROUNDS) timeBase = timeFirst.sorted()[timeFirst.size / 2]
+                if (timeFirst.size >= TIME_BASELINE_ROUNDS) timeBase = timeFirst.sorted()[timeFirst.size / 2].toDouble()
             } else if (abs(offset - base) > TIME_JUMP_MS) {
-                raise(Check.TIME, Severity.ALERT, Threat.SPOOFING, "GNSS time jumped %s against the phone's own steady clock: false signals shifting time.".format(seconds(offset - base)), now)
-                timeBase = offset
+                raise(Check.TIME, Severity.ALERT, Threat.SPOOFING, "GNSS time jumped %s against the phone's own steady clock: false signals shifting time.".format(seconds(Math.round(offset - base))), now)
+                timeBase = offset.toDouble()
+            } else {
+                // The phone's crystal runs a little fast or slow, which adds up over hours on screen.
+                val drift = dt * 1_000 * CLOCK_RATE_TOLERANCE
+                timeBase = base + (offset - base).coerceIn(-drift, drift)
             }
         }
         val network = input.gnssMinusNetworkMs
@@ -670,7 +684,7 @@ class IntegrityMonitor {
          */
         const val NETWORK_CAUTION_MS = 2_000L
         const val STARTUP_TIME_MS = 1_000L
-        /** How far the phone's clock may run off while it sleeps (100 ppm). */
+        /** How far the phone's clock may run off, asleep or over a long session (100 ppm). */
         const val CLOCK_RATE_TOLERANCE = 1e-4
         const val STARTUP_FLOOR_M = 2_000.0
         /** The start-up check waits for a position at least this good. */

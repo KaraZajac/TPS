@@ -53,8 +53,10 @@ class Barometer {
  * starts the mean over.
  */
 class BaroHeight {
-    /** (difference, weight) per second: TPS's height minus the barometer's, weighted 1/σ². */
-    private val samples = ArrayDeque<Pair<Double, Double>>()
+    /** One second's difference: TPS's height minus the barometer's, weighted 1/σ². */
+    private class Sample(val t: Double, val difference: Double, val weight: Double)
+
+    private val samples = ArrayDeque<Sample>()
     private var weightedSum = 0.0
     private var weightedSquares = 0.0
     private var weights = 0.0
@@ -74,6 +76,17 @@ class BaroHeight {
         if (hPa == null) return null
         val baro = Barometer.altitude(hPa)
         if (gnssHeight != null) {
+            // By the clock, not by the count: after hours off the screen the last ones hold another
+            // weather's offset. (A clock that went backwards says nothing about how long it was.)
+            if (t < lastSampleT) reset()
+            while (samples.isNotEmpty() && t - samples.first().t >= WINDOW) {
+                val old = samples.removeFirst()
+                weightedSum -= old.difference * old.weight
+                weightedSquares -= old.difference * old.difference * old.weight
+                weights -= old.weight
+            }
+            // Emptied, the sums start from nothing, without what rounding left in them.
+            if (samples.isEmpty()) reset()
             val d = gnssHeight - baro
             val mean = if (samples.size >= MIN_SAMPLES) weightedSum / weights else null
             if (mean != null && kotlin.math.abs(d - mean) > max(JUMP_SIGMAS * max(gnssSigma, FLOOR_M), JUMP_FLOOR_M)) {
@@ -83,8 +96,7 @@ class BaroHeight {
                 misses = 0
                 // TPS is least sure of its height just after it settles: those seconds count for less.
                 val w = 1 / max(gnssSigma, FLOOR_M).let { it * it }
-                samples.addLast(d to w); weightedSum += d * w; weightedSquares += d * d * w; weights += w
-                while (samples.size > WINDOW) samples.removeFirst().let { (od, ow) -> weightedSum -= od * ow; weightedSquares -= od * od * ow; weights -= ow }
+                samples.addLast(Sample(t, d, w)); weightedSum += d * w; weightedSquares += d * d * w; weights += w
                 lastSampleT = t
             }
         }

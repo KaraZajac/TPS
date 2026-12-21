@@ -15,6 +15,7 @@ data class RawClock(
     val timeUncertaintyNanos: Double? = null,
     val discontinuityCount: Int = 0,
     val leapSecond: Int? = null,
+    /** The phone's own monotonic clock at this reading: as the chip pairs the two (Android 10+), else when it arrived. */
     val elapsedRealtimeNanos: Long? = null,
 )
 

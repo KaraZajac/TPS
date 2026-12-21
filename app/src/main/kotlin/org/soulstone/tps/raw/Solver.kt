@@ -243,7 +243,16 @@ object Solver {
                 w += 1 / (s * s)
                 sats += SolvedSatellite(o.constellation, o.svid, Math.toDegrees(el), o.pseudorange - predicted)
             }
-            if (h.size < n || systems.any { sys -> sats.none { it.constellation == sys } }) return null
+            val seen = sats.mapTo(HashSet()) { it.constellation }
+            if (h.size < 3 + seen.size) return null
+            // A system whose satellites are all below the mask has no clock to solve for; the rest
+            // still make a fix. Its clock is held where it is.
+            for (k in systems.indices) {
+                if (systems[k] in seen) continue
+                h += DoubleArray(n).also { it[3 + k] = 1.0 }
+                v += 0.0
+                w += 1.0
+            }
             val dx = leastSquares(h, v, w, n) ?: return null
             for (i in 0 until n) x[i] += dx[i]
             // Real data can be stranger than any test; give up rather than report NaN.
@@ -259,7 +268,7 @@ object Solver {
         return Solution(
             position = position,
             ecef = ecef,
-            clocks = systems.associateWith { x[3 + systems.indexOf(it)] },
+            clocks = systems.filter { c -> used.any { it.constellation == c } }.associateWith { x[3 + systems.indexOf(it)] },
             satellites = used,
             residualRms = sqrt(used.sumOf { it.residual * it.residual } / used.size),
             hdop = dop?.first,

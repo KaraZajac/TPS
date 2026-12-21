@@ -48,6 +48,12 @@ data class OwnFixReport(
 )
 
 /**
+ * How sure the chip is of a fix as a place for the super position to start from, metres; null when
+ * it's no such place: a 2D fix, whose height nobody knows, only guides TPS's own first solution.
+ */
+fun chipStartAccuracy(accuracyM: Float?, altitudeM: Double?): Double? = accuracyM?.toDouble()?.takeIf { altitudeM != null }
+
+/**
  * TPS's own position fixes from the chip's raw measurements. A satellite's orbit comes from
  * the broadcast navigation messages TPS decodes itself or, failing that, from the satellite
  * position the chip computed and sent along with the measurement ([ChipPvt]). Either way the

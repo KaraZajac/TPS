@@ -159,6 +159,7 @@ class RecordingFile private constructor(
                     biasNanos = d(r0, "BiasNanos") ?: 0.0,
                     discontinuityCount = r0[rh.getValue("HardwareClockDiscontinuityCount")].toInt(),
                     leapSecond = r0[rh.getValue("LeapSecond")].toIntOrNull(),
+                    elapsedRealtimeNanos = r0[rh.getValue("ChipsetElapsedRealtimeNanos")].toLongOrNull(),
                 )
                 val measurements = rows.map { v ->
                     val ct = v[rh.getValue("ConstellationType")].toInt()

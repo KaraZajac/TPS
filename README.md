@@ -85,8 +85,10 @@ It reads the phone's GNSS chip directly, and nothing leaves the phone.
 - **Satellite time**: the time from GNSS, in your time zone and in UTC, and how far off
   the phone's own clock is.
 - **Waypoints** (the star): paste a list, one per line, a label and a position in either
-  order: `Trailhead, 44.46044, -110.82814`, `Car 9xchyjc2v` or
-  `44°27'37.6"N 110°49'41.3"W Camp`. Or save where you are and name it. Tap one to
+  order: `Trailhead, 44.46044, -110.82814`, `Car 9xchyjc2v`,
+  `44°27'37.6"N 110°49'41.3"W Camp`, or with the letters in front as GPS receivers and
+  geocaches have it, `N 44° 27.626 W 110° 49.688`. A line that can be read two ways is
+  reported, not guessed at. Or save where you are and name it. Tap one to
   navigate: a triangle outside the ring points to it, with the distance and bearing below
   the circle.
 - **The circle turns with the phone** (heading-up), so the triangle points the way to
@@ -164,8 +166,9 @@ there.
 
 TPS requests location and nothing else. CI checks every APK against that allowlist
 ([`scripts/check-permissions.sh`](scripts/check-permissions.sh)) and fails the build if a
-dependency adds a network permission. Waypoints, settings and the last position TPS
-trusted (for its start-up check) stay on the phone.
+dependency adds a network permission. Waypoints, settings, recordings and the last position
+TPS trusted (for its start-up check) stay on the phone: Android neither backs them up nor
+copies them to a new one. Copy the waypoints, or save a recording, to take them along.
 
 ## Community
 

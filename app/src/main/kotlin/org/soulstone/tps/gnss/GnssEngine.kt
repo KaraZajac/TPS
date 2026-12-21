@@ -62,6 +62,7 @@ import org.soulstone.tps.raw.RawStatus
 import org.soulstone.tps.raw.RecorderState
 import org.soulstone.tps.raw.Remembered
 import org.soulstone.tps.raw.Severity
+import org.soulstone.tps.raw.chipStartAccuracy
 
 /**
  * Listens to the phone's GNSS chip, or to [DemoSky], and publishes one [State].
@@ -115,6 +116,8 @@ class GnssEngine private constructor(context: Context) {
         val integrity: IntegrityReport? = null,
     ) {
         val running: Boolean get() = wanted && status == Status.RUNNING
+        /** TPS's position is on show, carried on from before the signals went or turned suspect: no satellite is in it now. */
+        val holding: Boolean get() = fixValid && fixSource == FixSource.TPS && raw.report?.fused?.holding == true
         val fixAgeMs: Long? get() = fix?.let { (nowMs - it.elapsedRealtimeMs).coerceAtLeast(0) }
         val listeningMs: Long get() = if (running) (nowMs - startedAtMs).coerceAtLeast(0) else 0
     }
@@ -176,6 +179,14 @@ class GnssEngine private constructor(context: Context) {
     }.getOrNull()
     private val _recorder = MutableStateFlow(RecorderState())
     val recorderState: StateFlow<RecorderState> = _recorder.asStateFlow()
+
+    init {
+        // Android ends the app's process whenever it likes; the last recording can still be saved.
+        handler.post {
+            recorder.findLast()
+            publishRecorder()
+        }
+    }
 
     @Volatile private var fullTracking = false
 
@@ -243,7 +254,8 @@ class GnssEngine private constructor(context: Context) {
             active = if (recorder.recording) recorder.file?.name else null,
             startedAtMs = recorder.startedAtMs,
             lines = recorder.lines,
-            last = recorder.file?.name ?: _recorder.value.last,
+            last = recorder.file?.name,
+            failed = recorder.failed,
         )
     }
 
@@ -411,7 +423,8 @@ class GnssEngine private constructor(context: Context) {
                 recorder.fix(location)
                 val fix = toFix(location, tracker.state)
                 update(id) { s ->
-                    s.copy(chipFix = fix, ttff = s.ttff ?: Ttff(fix.elapsedRealtimeMs - s.startedAtMs, fromChip = false))
+                    // With GNSS already running for another app, the first fix can be from just before TPS started.
+                    s.copy(chipFix = fix, ttff = s.ttff ?: Ttff((fix.elapsedRealtimeMs - s.startedAtMs).coerceAtLeast(0), fromChip = false))
                 }
             }
 
@@ -421,11 +434,12 @@ class GnssEngine private constructor(context: Context) {
             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
 
             override fun onProviderEnabled(provider: String) {
-                update(id) { it.copy(status = Status.RUNNING) }
+                // The wait for a fix starts now, not when TPS came on screen with location off.
+                update(id) { if (it.status == Status.RUNNING) it else it.copy(status = Status.RUNNING, startedAtMs = SystemClock.elapsedRealtime()) }
             }
 
             override fun onProviderDisabled(provider: String) {
-                update(id) { it.copy(status = Status.LOCATION_OFF, sky = SkySnapshot.EMPTY, chipFix = null, tpsFix = null) }
+                update(id) { it.copy(status = Status.LOCATION_OFF, sky = SkySnapshot.EMPTY, chipFix = null, tpsFix = null, ttff = null) }
             }
         }
 
@@ -469,7 +483,7 @@ class GnssEngine private constructor(context: Context) {
                 val pressure = barometer.reading(SystemClock.elapsedRealtimeNanos())
                 pressure?.let { recorder.baro(it) }
                 // Defensive: one odd measurement mustn't take down the GNSS thread.
-                val report = runCatching { ownFix.solve(epoch, chip, s.sky, chipFix?.accuracyM?.toDouble(), moving.motion, pressure) }.getOrNull()
+                val report = runCatching { ownFix.solve(epoch, chip, s.sky, chipStartAccuracy(chipFix?.accuracyM, chipFix?.altitudeM), moving.motion, pressure) }.getOrNull()
                 val withPvt = epoch.measurements.mapNotNull { it.pvt }
                 // The super position, as the fix TPS shows; dropped as soon as it isn't usable.
                 val tps = if (report == null) s.tpsFix else report.fused?.takeIf { it.usable }?.let { fusedToFix(it, epoch.clock, s.chipFix) }
@@ -499,7 +513,8 @@ class GnssEngine private constructor(context: Context) {
                         )
                     )
                 }
-                if (recorder.recording) publishRecorder()
+                // And once more when it ended by itself: it couldn't be written.
+                if (recorder.recording || _recorder.value.active != null) publishRecorder()
             }
 
             @Deprecated("Deprecated in Java")
@@ -569,7 +584,8 @@ class GnssEngine private constructor(context: Context) {
             timeUncertaintyNanos = if (c.hasTimeUncertaintyNanos()) c.timeUncertaintyNanos else null,
             discontinuityCount = c.hardwareClockDiscontinuityCount,
             leapSecond = if (c.hasLeapSecond()) c.leapSecond else null,
-            elapsedRealtimeNanos = if (Build.VERSION.SDK_INT >= 29 && c.hasElapsedRealtimeNanos()) c.elapsedRealtimeNanos else null,
+            // The super position's own time goes by it when the chip's clock starts over.
+            elapsedRealtimeNanos = if (Build.VERSION.SDK_INT >= 29 && c.hasElapsedRealtimeNanos()) c.elapsedRealtimeNanos else SystemClock.elapsedRealtimeNanos(),
         )
         var unreadable = 0
         var why: String? = null
@@ -741,6 +757,8 @@ class GnssEngine private constructor(context: Context) {
     private fun fusedToFix(f: FusedFix, clock: RawClock, chip: Fix?): Fix {
         val gnssMs = gnssUtcMs(clock)
         val elapsedNs = clock.elapsedRealtimeNanos ?: SystemClock.elapsedRealtimeNanos()
+        // Holding while the chip has yet to learn the time: its last fix's time, carried on to now.
+        val carriedMs = chip?.let { it.gnssTimeMs + elapsedNs / 1_000_000 - it.elapsedRealtimeMs }
         val wallAtFix = System.currentTimeMillis() - (SystemClock.elapsedRealtimeNanos() - elapsedNs) / 1_000_000
         // Height above sea level: the geoid's height under the chip's fix is the same a few metres away.
         val undulation = chip?.let { c -> c.altitudeM?.let { h -> c.mslAltitudeM?.let { h - it } } }
@@ -756,7 +774,7 @@ class GnssEngine private constructor(context: Context) {
             verticalAccuracyM = (f.baroHeightAccuracyM ?: f.verticalAccuracyM).toFloat(),
             speedMps = f.speedMps.toFloat(),
             bearingDeg = f.bearingDeg?.toFloat(),
-            gnssTimeMs = gnssMs ?: chip?.gnssTimeMs ?: wallAtFix,
+            gnssTimeMs = gnssMs ?: carriedMs ?: wallAtFix,
             elapsedRealtimeMs = elapsedNs / 1_000_000,
             clockOffsetMs = gnssMs?.let { wallAtFix - it } ?: chip?.clockOffsetMs,
         )

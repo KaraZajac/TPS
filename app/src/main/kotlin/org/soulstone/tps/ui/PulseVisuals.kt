@@ -13,6 +13,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -30,11 +32,13 @@ import org.soulstone.tps.ui.theme.KibernetykMono
  * means the sky plot redraws when the satellites change and not 60 times a second.
  */
 
+/** Between a half and one while [animating]. Otherwise a plain one, with no animation behind it asking for every frame. */
 @Composable
 private fun rememberPulse(animating: Boolean): State<Float> {
+    if (!animating) return remember { mutableFloatStateOf(1f) }
     val transition = rememberInfiniteTransition(label = "fix-pulse")
     return transition.animateFloat(
-        initialValue = if (animating) 0.5f else 1.0f,
+        initialValue = 0.5f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1200),

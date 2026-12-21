@@ -253,8 +253,9 @@ none, 7, 8, 9 or 10.
 
 - **Waypoints screen** (the star): paste or type a list, one per line, with a label and
   a position in either order. Decimal degrees (signed, or with N/S/E/W), degrees-minutes(-
-  seconds) and geohashes all work; lines that can't be read are reported, not dropped
-  silently. **Add where I am** asks for a label in a dialog (pre-filled with the time)
+  seconds) and geohashes all work, the letters behind the numbers or in front; lines that
+  can't be read, or can be read two ways, are reported, and stay in the box to put right.
+  **Add where I am** asks for a label in a dialog (pre-filled with the time)
   and saves the position from the moment of the tap.
   **Copy all** exports the list in a format the parser reads back.
 - **Navigating:** tap a waypoint. Its triangle sits outside the ring at its bearing, and
@@ -344,6 +345,7 @@ org.soulstone.tps
 | **v0.2.0** built 2026-11-02, tested on Kara's phone; not tagged, released in v0.3.0 | Starts on its own (no START/STOP), satellite time, geohash, waypoints (paste a list, add where you are) and navigation to them on the ring, heading-up compass as a setting. |
 | **v0.2.1** built 2026-11-02; not tagged, released in v0.3.0 | Kibernetyk Mono everywhere, heading-up by default, a star for the waypoints, a label dialog for Add where I am. |
 | **v0.3.0** ✓ released 2026-11-15 (0.3.0-dev to 0.3.0-dev.13, tested on Kara's phone outdoors, indoors and driving) | **Own fixes and integrity** (§8): the CHIP card with the capabilities and live raw-data status, a Full tracking switch, a raw-data recorder (GnssLogger format, plus the chip's satellite positions, the barometer and the motion sensors; shared from the phone), pseudoranges, GPS and Galileo navigation-message decoding, orbits from the chip's own satellite positions on phones without navigation messages (Kara's Sony: raw measurements yes, navigation messages no, satellite PVT yes), per-system fixes next to the chip's, **the super position** (one Kalman filter over every satellite of every system) as the main position, **integrity warnings** (jamming and spoofing tells, holding instead of following), static mode from the motion sensors, and height steadied by the barometer. |
+| **v0.3.1** built 2026-12-21 (0.3.1-dev.1), not yet tried on a phone | A bug sweep (end of §8). |
 | **v0.4.0** | **Next:** ground truth on a survey mark (TPS's and the chip's real error, the ±, the height); a walking check (hold still while the phone is handled, not while walking or riding); whether TPS should turn on Full tracking itself (with it off, the chip hands over its weaker satellites' raw data only part of the time). Then GLONASS and BeiDou decoding, per-band detail, satellite trails, cold start / TTFF test. |
 | **Later** | tps.netslum.io site, F-Droid submission, GPX/NMEA logging. |
 
@@ -780,6 +782,48 @@ them it claims ±1–2 m while 10 m off).
 - *What it needs*: telling a phone being handled from one being carried (steps). Recordings now
   carry the motion sensors themselves (below) so that can be worked out on Kara's phone; the
   replay test works the stillness verdicts out again from them, against the phone's.
+
+**A bug sweep (0.3.1-dev.1).** Kara asked for bugs and issues to be found and fixed.
+Each was shown first, by a test that failed or on an Android 14 emulator.
+- *Old news told again*: the filter lives as long as the app's process, the checks start afresh each
+  time TPS opens, and they took its counts of clock jumps, restarts and holds followed for new ones:
+  the same warning every time TPS was opened. The checks now remember what they've been told.
+- *A GNSS clock that starts over* (many chips count from zero each time the receiver powers up) read
+  as "TPS's position jumped 3 m in 1 s", an alert, and in mid-session lost the position too. The
+  filter now keeps its own time, across a start-over by the phone's clock (or GPS time), and only
+  the receiver clock is learned again. A reset the chip reports isn't called unreported any more.
+- *A way round the reach check*: begun without a fix from the chip, then losing the sky for more than
+  30 s, TPS started again from the chip's fix wherever that was: a 20 km takeover followed without a
+  word. It's held like any other now.
+- *Holds*: signals that fit the held position again end the hold after three rounds with nothing said,
+  as meant (they ended it at once, as if followed, with the 5-minute caution). A hold ends for good
+  after 5 minutes without a round (TPS off the screen).
+- *One round, counted three times*: a round without measurements kept the last one's evidence, so one
+  odd round before a tunnel became "GPS doesn't agree". Each round has its own now.
+- *GNSS time over hours*: a phone's crystal 40 ppm off reaches the half second of a "time jump" in
+  three and a half hours on screen. The check follows up to 100 ppm.
+- *Barometer*: the offset was the mean of the last 600 seconds TPS was on screen, not of the last ten
+  minutes: back after three hours and 3 hPa, the height was 25 m off and shown as ±4 m. Samples now go
+  by their age.
+- *All systems, this second*: one system whose only satellites were below the mask took the whole
+  fix down with it. A chip fix without a height no longer starts the filter, at a height of 0.
+- *Checked against 0.3.0*: on thirteen synthetic skies without these troubles the two give the same
+  positions to the last bit. Fourteen honest trips of 50 minutes (walks, drives, tunnels, TPS closed and
+  opened, clocks starting over): 0.3.0 raised an alert in 2,762 of 32,114 rounds, now none; 144 staged
+  takeovers: none caught before is missed, and the 20 km ones after a cold start are caught too.
+- *Waypoints*: `N 40.6892 W 74.0445` read as 74° N 41° W (the letters behind the numbers), a
+  geocache's `N 40° 41.352 W 074° 02.670` as 74° N 3° E, `40.6892, -74.0445, 85.5` as a place in
+  Antarctica; `#1 Camp` was dropped as a comment; other scripts' digits crashed TPS (Android's `\d`
+  takes them, `toDouble` doesn't: `WaypointTextDeviceTest`). Of 51,680 lines in 17 notations with
+  awkward labels around them, 37% were read wrong without a word, now 9 lines, which do say what TPS
+  reads ("19.97940, 53.60805 S").
+- *Recorder*: a full phone ended a recording while the screen went on counting; it says so now, and one
+  that can't start doesn't crash TPS. The last recording can be saved after Android has ended the app.
+- *Privacy*: `allowBackup="false"` doesn't stop Android 12+ copying an app's data to a new phone;
+  recordings and waypoints went along. Rules for both kinds of backup now leave everything out.
+- *Screen*: "holding" on the main screen through a loss as well (it said "12 of 0 sats"); "not sure
+  enough yet" for weak signals, not "lost the satellites 0 s ago"; no 360° bearings; the ring's
+  pulse no longer animates unseen behind a steady fix (a third off the main thread's work).
 
 **Recording.** A recorder writes the raw data (GnssLogger's text format: `Raw`, `Nav`,
 `Fix`, `Status` lines); **Save** copies it to `Download/TPS` (MediaStore, no permission;

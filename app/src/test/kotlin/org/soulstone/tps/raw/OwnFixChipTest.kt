@@ -130,6 +130,18 @@ class OwnFixChipTest {
     }
 
     @Test
+    fun aChipFixWithoutAHeightIsOnlyAGuessToStartFrom() {
+        // A 2D fix a mile up: right on the map, its height unknown (so 0). Started there, TPS would
+        // find every satellite wrong, start again there, and so on.
+        val sats = visible()
+        val flat = Geodetic(truth.latitude, truth.longitude, truth.height - 1_600.0)
+        val engine = OwnFixEngine()
+        val last = List(15) { engine.solve(epoch(sats), flat, sky(sats), chipAccuracyM = chipStartAccuracy(5f, altitudeM = null)).fused }.last()!!
+        assertTrue("off by ${(last.ecef - truthEcef).norm()} m", last.usable && (last.ecef - truthEcef).norm() < 1.0)
+        assertEquals(5.0, chipStartAccuracy(5f, altitudeM = 12.0)!!, 0.0)
+    }
+
+    @Test
     fun anOrbitTpsDecodedWinsOverTheChipsPosition() {
         val engine = OwnFixEngine()
         val sats = ArrayList<Sat>()

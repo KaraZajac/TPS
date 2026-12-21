@@ -35,6 +35,7 @@ data class ChipInfo(
             val capabilities = when {
                 caps == null -> emptyList()
                 Build.VERSION.SDK_INT >= 31 -> Api31.capabilities(caps)
+                Build.VERSION.SDK_INT < 30 -> emptyList()
                 else -> listOf("Antenna info" to @Suppress("DEPRECATION") caps.hasGnssAntennaInfo())
             }
             val signals = if (Build.VERSION.SDK_INT >= 34 && caps != null) Api34.signals(caps) else null

@@ -90,6 +90,32 @@ class BarometerTest {
     }
 
     @Test
+    fun afterHoursAwayTheOldWeatherIsForgotten() {
+        // Ten minutes, three hours away while the pressure falls 3 hPa (about 25 m of the
+        // barometer's own height), then back: last time's offset is last time's weather.
+        val random = Random(5)
+        val filter = BaroHeight()
+        fun step(t: Int, weather: Double) = filter.step(t.toDouble(), pressure(100.0, weather, 0.02 * random.nextGaussian()), 100.0 + 2 * random.nextGaussian(), 1.5)
+        for (t in 0 until 600) step(t, 0.0)
+        val back = List(300) { k -> step(600 + 3 * 3_600 + k, -3.0) }
+        for ((k, h) in back.withIndex()) {
+            val (height, sigma) = h ?: continue
+            assertTrue("%d s after coming back: %.1f m off, claiming ±%.1f m".format(k, height - 100.0, sigma), abs(height - 100.0) < 5.0)
+        }
+        assertTrue("no height five minutes on", back.last() != null)
+    }
+
+    @Test
+    fun aClockThatStartsOverStartsTheMeanOver() {
+        val filter = BaroHeight()
+        for (t in 5_000 until 5_600) filter.step(t.toDouble(), pressure(100.0), 100.0, 1.5)
+        // The chip's clock back at zero, the weather another day's.
+        val back = List(120) { t -> filter.step(t.toDouble(), pressure(100.0, -3.0), 100.0, 1.5) }
+        assertTrue(back.filterNotNull().all { abs(it.first - 100.0) < 1.0 })
+        assertTrue(back.last() != null)
+    }
+
+    @Test
     fun noBarometerNoHeight() {
         assertNull(BaroHeight().step(0.0, null, 100.0, 2.0))
     }

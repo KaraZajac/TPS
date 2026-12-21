@@ -109,10 +109,10 @@ internal fun ConstellationsSheet(state: GnssEngine.State, prefs: DisplayPrefs, r
 }
 
 @Composable
-internal fun Note(text: String) {
+internal fun Note(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
     Text(
         text = text,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = color,
         fontSize = 11.sp,
         fontFamily = KibernetykMono
     )
@@ -215,7 +215,7 @@ private fun SatelliteRow(s: Satellite) {
     val base = MaterialTheme.colorScheme.onSurfaceVariant
     val color = if (s.state == SatState.PREDICTED) base.copy(alpha = 0.55f) else base
     val position = if (s.positionKnown) {
-        "el ${Format.degrees(s.elevationDeg.toDouble())} az ${Format.degrees(s.azimuthDeg.toDouble())}"
+        "el ${Format.degrees(s.elevationDeg.toDouble())} az ${Format.bearing(s.azimuthDeg.toDouble())}"
     } else {
         "no position"
     }
@@ -298,6 +298,7 @@ private fun PositionCard(state: GnssEngine.State, prefs: DisplayPrefs) {
                 "source",
                 when {
                     state.demo -> "demo sky"
+                    fix.mock -> "mock location (another app)"
                     state.fixSource == FixSource.TPS -> "TPS: every satellite, one clock, filtered over time"
                     else -> "the chip" + if (state.running) " (TPS's own isn't ready; see OWN FIXES)" else ""
                 }
@@ -328,12 +329,14 @@ private fun PositionCard(state: GnssEngine.State, prefs: DisplayPrefs) {
             KeyValue(
                 "bearing",
                 fix.bearingDeg?.let { b ->
-                    Format.degrees(b.toDouble()) + (fix.bearingAccuracyDeg?.let { " ±" + Format.degrees(it.toDouble()) } ?: "")
+                    Format.bearing(b.toDouble()) + (fix.bearingAccuracyDeg?.let { " ±" + Format.degrees(it.toDouble()) } ?: "")
                 } ?: "—"
             )
             KeyValue(
                 "fix",
-                if (state.fixValid) {
+                if (state.holding) {
+                    "TPS, holding · ${state.sky.inView} satellites in view"
+                } else if (state.fixValid) {
                     val what = if (state.fixSource == FixSource.TPS) "TPS" else fixTypeText(state.fixType)
                     "$what · ${state.usedSatellites} of ${state.sky.inView} satellites" +
                         if (state.fixSource == FixSource.TPS || state.fixTypeFromChip) "" else " (2D/3D inferred)"
@@ -373,7 +376,6 @@ private fun PositionCard(state: GnssEngine.State, prefs: DisplayPrefs) {
             KeyValue("GNSS time", Format.utcTime(fix.gnssTimeMs))
             fix.clockOffsetMs?.let { KeyValue("phone clock", Format.signedSeconds(it) + " vs GNSS") }
             KeyValue("fix age", Format.duration(state.fixAgeMs ?: 0))
-            if (fix.mock) KeyValue("source", "mock location (another app)")
         }
     }
 }

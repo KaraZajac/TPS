@@ -110,6 +110,24 @@ class SolverTest {
     }
 
     @Test
+    fun aSystemWithOnlyLowSatellitesDoesntSpoilTheRest() {
+        // Seven GPS satellites, and one Galileo satellite below the 10° mask: GPS still gives a fix.
+        val clocks = mapOf(Constellation.GPS to 1_000.0, Constellation.GALILEO to 1_030.0)
+        val gps = observations(clocks, sky.take(7)) { Constellation.GPS }
+        val low = observations(clocks, listOf(75.0 to 6.0)) { Constellation.GALILEO }
+        for (start in listOf(homeEcef, null)) {
+            val s = Solver.solve(gps + low, start, null, 0.0)
+            assertTrue("no fix (start: $start)", s != null)
+            assertEquals(0.0, distance(s!!), 1e-3)
+            // Only what was solved for is reported.
+            assertEquals(setOf(Constellation.GPS), s.clocks.keys)
+            assertEquals(7, s.satellites.size)
+        }
+        // Three satellites above the mask are still too few, whatever lies below it.
+        assertNull(Solver.solve(gps.take(3) + low, homeEcef, null, 0.0))
+    }
+
+    @Test
     fun tooFewSatellites() {
         val obs = observations(mapOf(Constellation.GPS to 0.0), sky.take(3)) { Constellation.GPS }
         assertNull(Solver.solve(obs, homeEcef, null, 0.0))

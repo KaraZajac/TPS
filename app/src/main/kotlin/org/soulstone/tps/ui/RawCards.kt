@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.atan2
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import org.soulstone.tps.data.Settings.Units
 import org.soulstone.tps.gnss.Constellation
 import org.soulstone.tps.gnss.GnssEngine
 import org.soulstone.tps.gnss.MarkShape
@@ -95,25 +96,35 @@ private fun offsetOf(chip: Geodetic?, at: Ecef): Offset3? {
     return Offset3(d[0], d[1], d[2])
 }
 
-/** The super position's line: what it used and how far it is from the chip's fix. */
-@Composable
-private fun FusedRow(f: FusedFix?, offset: Offset3?, prefs: DisplayPrefs, measured: Int) {
-    val detail = when {
+/**
+ * The super position in words: what it used and how far it is from the chip's fix ([offset]), or
+ * what keeps it off the screen. [measured]: satellites this round.
+ */
+internal fun fusedText(f: FusedFix?, offset: String?, units: Units, measured: Int): String {
+    fun claim(m: Double) = "±" + Format.distance(m, units)
+    return when {
         // Indoors the chip may hand over only a couple of satellites at a time.
         f == null -> "needs 4 satellites measured at once ($measured now)"
         !f.usable && f.updates < FusedFix.SETTLE_UPDATES -> "settling (${f.updates} of ${FusedFix.SETTLE_UPDATES})"
         !f.usable && f.suspect != null -> "not following suspect signals (${f.suspectForS.toInt()} s)"
-        !f.usable -> "lost the satellites ${f.sinceUpdateS.toInt()} s ago"
+        !f.usable && f.sinceUpdateS > FusedFix.CURRENT_S -> "lost the satellites ${f.sinceUpdateS.toInt()} s ago"
+        // Weak signals: a measurement every second, and still too unsure.
+        !f.usable -> "not sure enough yet: ${claim(f.horizontalAccuracyM)}, needs ${claim(FusedFix.SETTLE_ACCURACY_M)}"
         // Holding against signals that put it out of reach, or moved it while the phone lay still.
-        f.suspect != null -> "holding: signals suspect (${f.suspectForS.toInt()} s)" +
-            "  ±" + Format.distance(f.horizontalAccuracyM, prefs.units)
+        f.suspect != null -> "holding: signals suspect (${f.suspectForS.toInt()} s)  ${claim(f.horizontalAccuracyM)}"
         else -> "${f.satellites} sats" +
-            (offset?.let { "  " + Format.distance(it.horizontal, prefs.units) + " " + it.direction() } ?: "") +
-            "  ±" + Format.distance(f.horizontalAccuracyM, prefs.units) +
+            (offset?.let { "  $it" } ?: "") +
+            "  " + claim(f.horizontalAccuracyM) +
             (if (f.rejected > 0) "  ${f.rejected} left out" else "") +
             (if (f.still) "  at rest" else "") +
             (if (f.baroHeightM != null) "  baro" else "")
     }
+}
+
+/** The super position's line. */
+@Composable
+private fun FusedRow(f: FusedFix?, offset: Offset3?, prefs: DisplayPrefs, measured: Int) {
+    val detail = fusedText(f, offset?.let { Format.distance(it.horizontal, prefs.units) + " " + it.direction() }, prefs.units, measured)
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
         Box(
             Modifier
@@ -282,7 +293,7 @@ private fun SystemRow(s: SystemReport, offset: Offset3?, prefs: DisplayPrefs, ch
  * satellites as unknowns (position plus a clock per system) the fit is perfect by construction,
  * so a "±0.0 m" would say nothing; then it's left out.
  */
-private fun spread(s: Solution, units: org.soulstone.tps.data.Settings.Units): String =
+private fun spread(s: Solution, units: Units): String =
     if (s.satellites.size > 3 + s.clocks.size) "  ±" + Format.distance(s.residualRms, units) else ""
 
 @Composable
@@ -493,6 +504,10 @@ internal fun ChipCard(state: GnssEngine.State, raw: RawUi) {
                 rec.last?.takeIf { rec.active == null }?.let { name ->
                     SmallButton("Save recording", modifier = Modifier.weight(1f)) { raw.onSave(name) }
                 }
+            }
+            if (rec.failed) {
+                Spacer(Modifier.height(4.dp))
+                Note("The recording stopped: TPS couldn't write any more of it. The phone's storage may be full.", FixColors.Orange)
             }
             Spacer(Modifier.height(4.dp))
             Note(
